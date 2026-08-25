@@ -6,12 +6,23 @@
 (defstruct r-function args body env)
 (defstruct (r-native (:constructor make-r-native (fn arity &optional infix))) fn arity infix)
 (defstruct (r-env (:constructor make-r-env (parent))) parent (table (make-hash-table :test #'equal)))
-(defun env-find (e n) (cond ((null e) nil) ((nth-value 1 (gethash (string-downcase n) (r-env-table e))) e) (t (env-find (r-env-parent e) n))))
+
+(defun env-find (e n) 
+  (cond 
+   ((null e) nil) 
+   ((nth-value 1 (gethash (string-downcase n) (r-env-table e))) e) 
+   (t (env-find (r-env-parent e) n))))
+
 (defun env-get (e n) (let ((w (env-find e n))) (if w (gethash (string-downcase n) (r-env-table w)) (error "Undefined word: ~A" n))))
 (defun env-set (e n v) (setf (gethash (string-downcase n) (r-env-table e)) v) v)
 (defun whitespace-p (c) (member c '(#\Space #\Tab #\Newline #\Return)))
 (defun delimiter-p (c) (or (whitespace-p c) (member c '(#\[ #\] #\( #\) #\" #\;))))
-(defun number-token (s) (cond ((and (> (length s) 0) (every #'digit-char-p s)) (parse-integer s)) ((find #\. s) (ignore-errors (read-from-string s))) (t nil)))
+
+(defun number-token (s) 
+  (cond 
+   ((and (> (length s) 0) (every #'digit-char-p s)) (parse-integer s))
+   ((find #\. s) (ignore-errors (read-from-string s))) 
+   (t nil)))
 
 (defun tokenize (source)
   (labels ((read-seq (i terminator)
@@ -20,15 +31,23 @@
                  (multiple-value-bind (tok j) (read-token i)
                    (when (eq tok :eof) (if terminator (error "Unterminated block") (return (values (nreverse out) j))))
                    (when (and terminator (eq tok terminator)) (return (values (nreverse out) (1+ j))))
-                   (cond ((eq tok :open) (multiple-value-bind (v k) (read-seq (1+ j) :close) (push (make-r-block :values v) out) (setf i k)))
-                         ((eq tok :paren-open) (multiple-value-bind (v k) (read-seq (1+ j) :paren-close) (push (list :paren v) out) (setf i k)))
-                         ((member tok '(:close :paren-close)) (error "Unexpected delimiter"))
-                         (t (push tok out) (setf i j)))))))
+                   (cond 
+                    ((eq tok :open) (multiple-value-bind (v k) 
+                                        (read-seq (1+ j) :close) 
+                                      (push (make-r-block :values v) out) (setf i k)))
+                    ((eq tok :paren-open) (multiple-value-bind (v k) 
+                                              (read-seq (1+ j) :paren-close) 
+                                            (push (list :paren v) out) (setf i k)))
+                    ((member tok '(:close :paren-close)) (error "Unexpected delimiter"))
+                    (t (push tok out) (setf i j)))))))
            (read-token (i)
              (let ((n (length source)))
                (loop while (and (< i n) (whitespace-p (char source i))) do (incf i))
                (when (>= i n) (return-from read-token (values :eof i)))
-               (when (char= (char source i) #\;) (loop while (and (< i n) (not (char= (char source i) #\Newline))) do (incf i)) (return-from read-token (read-token i)))
+               (when (char= (char source i) #\;) 
+                 (loop while (and (< i n) (not (char= (char source i) #\Newline)))
+                       do (incf i)) 
+                 (return-from read-token (read-token i)))
                (case (char source i)
                  (#\[ (values :open i)) (#\] (values :close i)) (#\( (values :paren-open i)) (#\) (values :paren-close i))
                  (#\" (let ((o (make-string-output-stream)) (j (1+ i)))
@@ -81,9 +100,12 @@
     (cond
      ((r-word-p x)
       (let ((f (env-get e (r-word-name x))))
-        (cond ((r-native-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (r-native-arity f)) (values (call-function f args) j)))
-              ((r-function-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (length (r-function-args f))) (values (call-function f args) j)))
-              (t (values f (1+ i))))))
+        (cond
+         ((r-native-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (r-native-arity f)) 
+                           (values (call-function f args) j)))
+         ((r-function-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (length (r-function-args f)))
+                             (values (call-function f args) j)))
+         (t (values f (1+ i))))))
      ((and (consp x) (eq (first x) :paren)) (values (eval-values (second x) e) (1+ i)))
      (t (values x (1+ i))))))
 
@@ -252,9 +274,11 @@
              ((string= op "opt")
               (multiple-value-bind (ok q) (parse-rule sub input p env) (when ok (setf p q))))
              ((string= op "to")
-              (loop while (< p (length input)) do (multiple-value-bind (ok q) (parse-rule sub input p env) (declare (ignore q)) (if ok (return) (incf p)))))
+              (loop while (< p (length input)) 
+                    do (multiple-value-bind (ok q) (parse-rule sub input p env) (declare (ignore q)) (if ok (return) (incf p)))))
              ((string= op "thru")
-              (loop while (< p (length input)) do (multiple-value-bind (ok q) (parse-rule sub input p env) (if ok (progn (setf p q) (return)) (incf p))))))
+              (loop while (< p (length input))
+                    do (multiple-value-bind (ok q) (parse-rule sub input p env) (if ok (progn (setf p q) (return)) (incf p))))))
           (incf i 2)))
          ;; skip
          ((and (r-word-p r) (string= (string-downcase (r-word-name r)) "skip"))
@@ -269,7 +293,9 @@
             (setf p q) (incf i))))))
     (values t p)))
 
-(defun parse-input (input rules env) (multiple-value-bind (ok p) (parse-seq (r-block-values rules) input 0 env) (and ok (= p (length input)))))
+(defun parse-input (input rules env)
+  (multiple-value-bind (ok p) (parse-seq (r-block-values rules) input 0 env) 
+    (and ok (= p (length input)))))
 
 (defun make-global-env () (install-core (make-r-env nil)))
 
