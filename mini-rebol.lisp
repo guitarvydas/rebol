@@ -12,6 +12,7 @@
 (defun whitespace-p (c) (member c '(#\Space #\Tab #\Newline #\Return)))
 (defun delimiter-p (c) (or (whitespace-p c) (member c '(#\[ #\] #\( #\) #\" #\;))))
 (defun number-token (s) (cond ((and (> (length s) 0) (every #'digit-char-p s)) (parse-integer s)) ((find #\. s) (ignore-errors (read-from-string s))) (t nil)))
+
 (defun tokenize (source)
   (labels ((read-seq (i terminator)
              (let ((out '()) (n (length source)))
@@ -30,11 +31,40 @@
                (when (char= (char source i) #\;) (loop while (and (< i n) (not (char= (char source i) #\Newline))) do (incf i)) (return-from read-token (read-token i)))
                (case (char source i)
                  (#\[ (values :open i)) (#\] (values :close i)) (#\( (values :paren-open i)) (#\) (values :paren-close i))
-                 (#\" (let ((o (make-string-output-stream)) (j (1+ i))) (loop (when (>= j n) (error "Unterminated string")) (let ((c (char source j))) (cond ((char= c #\") (return (values (get-output-stream-string o) (1+ j)))) ((char= c #\\) (incf j) (write-char (char source j) o)) (t (write-char c o)))) (incf j))))
-                 (t (let ((start i)) (loop while (and (< i n) (not (delimiter-p (char source i)))) do (incf i)) (let* ((raw (subseq source start i)) (setp (and (> (length raw) 1) (char= (char raw (1- (length raw))) #\:))) (name (if setp (subseq raw 0 (1- (length raw))) raw)) (num (number-token raw))) (cond (setp (values (make-r-set-word :name name) i)) ((string-equal raw "true") (values t i)) ((or (string-equal raw "false") (string-equal raw "none")) (values nil i)) (num (values num i)) (t (values (make-r-word :name name) i))))))))))
+                 (#\" (let ((o (make-string-output-stream)) (j (1+ i)))
+			(loop (when (>= j n) (error "Unterminated string"))
+			 (let ((c (char source j)))
+			   (cond
+			     ((char= c #\") (return (values (get-output-stream-string o) (1+ j))))
+			     ((char= c #\\) (incf j) (write-char (char source j) o))
+			     (t (write-char c o)))) (incf j))))
+                 (t (let ((start i))
+		      (loop while (and (< i n) (not (delimiter-p (char source i))))
+			    do (incf i))
+		      (let* ((raw (subseq source start i))
+			     (setp (and (> (length raw) 1)
+					(char= (char raw (1- (length raw))) #\:)))
+			     (name (if setp (subseq raw 0 (1- (length raw))) raw))
+			     (num (number-token raw)))
+			(cond
+			  (setp (values (make-r-set-word :name name) i))
+			  ((string-equal raw "true") (values t i))
+			  ((or (string-equal raw "false") (string-equal raw "none")) (values nil i))
+			  (num (values num i))
+			  (t (values (make-r-word :name name) i))))))))))
     (car (multiple-value-list (read-seq 0 nil)))))
+
 (defun truthy-p (x) (not (null x)))
-(defun call-function (f args) (cond ((r-native-p f) (apply (r-native-fn f) args)) ((r-function-p f) (let ((l (make-r-env (r-function-env f)))) (loop for n in (r-function-args f) for v in args do (env-set l n v)) (eval-values (r-block-values (r-function-body f)) l))) (t (error "Not callable"))))
+
+(defun call-function (f args)
+  (cond
+    ((r-native-p f) (apply (r-native-fn f) args))
+    ((r-function-p f)
+     (let ((l (make-r-env (r-function-env f))))
+       (loop for n in (r-function-args f)
+	     for v in args do (env-set l n v))
+       (eval-values (r-block-values (r-function-body f)) l)))
+    (t (error "Not callable"))))
 
 (defun infix-native-p (w e)
   "T (returning the native itself) if word W currently names an infix (op!)
@@ -145,10 +175,54 @@
     (loop while (< i n) do
       (multiple-value-bind (r j) (eval-form v e i) (setf result r i j)))
     result))
+
 (defun install-native (e name arity f &optional infix) (env-set e name (make-r-native f arity infix)))
-(defun install-core (e) (install-native e "print" 1 (lambda (x) (format t "~A~%" (rebol-string x)) x)) (install-native e "+" 2 #'+ t) (install-native e "-" 2 #'- t) (install-native e "*" 2 #'* t) (install-native e "/" 2 #'/ t) (install-native e "=" 2 (lambda (a b) (if (equal a b) t nil)) t) (install-native e "<" 2 (lambda (a b) (if (< a b) t nil)) t) (install-native e ">" 2 (lambda (a b) (if (> a b) t nil)) t) (install-native e "charset" 1 (lambda (s) (list :charset s))) e)
-(defun rebol-string (x) (cond ((null x) "none") ((eq x t) "true") ((stringp x) (format nil "~S" x)) ((r-word-p x) (r-word-name x)) ((r-set-word-p x) (format nil "~A:" (r-set-word-name x))) ((r-block-p x) (format nil "[~{~A~^ ~}]" (mapcar #'rebol-string (r-block-values x)))) ((r-function-p x) "<function>") ((r-native-p x) "<native>") ((and (consp x) (eq (first x) :charset)) "<charset>") (t (princ-to-string x))))
-(defun parse-rule (rule input pos env) (cond ((stringp rule) (let ((l (length rule))) (if (and (<= (+ pos l) (length input)) (string= rule input :start2 pos :end2 (+ pos l))) (values t (+ pos l)) (values nil pos)))) ((integerp rule) (if (<= rule (- (length input) pos)) (values t (+ pos rule)) (values nil pos))) ((r-word-p rule) (let ((x (env-get env (r-word-name rule)))) (if (and (consp x) (eq (first x) :charset)) (if (and (< pos (length input)) (find (char input pos) (second x) :test #'char=)) (values t (1+ pos)) (values nil pos)) (parse-rule x input pos env)))) ((r-block-p rule) (parse-seq (r-block-values rule) input pos env)) (t (values nil pos))))
+
+(defun install-core (e)
+  (install-native e "print" 1 (lambda (x)
+				(format t "~A~%" (rebol-string x)) x))
+  (install-native e "+" 2 #'+ t)
+  (install-native e "-" 2 #'- t)
+  (install-native e "*" 2 #'* t)
+  (install-native e "/" 2 #'/ t)
+  (install-native e "=" 2 (lambda (a b) (if (equal a b) t nil)) t)
+  (install-native e "<" 2 (lambda (a b) (if (< a b) t nil)) t)
+  (install-native e ">" 2 (lambda (a b) (if (> a b) t nil)) t)
+  (install-native e "charset" 1 (lambda (s) (list :charset s))) e)
+
+(defun rebol-string (x)
+  (cond
+    ((null x) "none")
+    ((eq x t) "true")
+    ((stringp x) (format nil "~S" x))
+    ((r-word-p x) (r-word-name x))
+    ((r-set-word-p x) (format nil "~A:" (r-set-word-name x)))
+    ((r-block-p x) (format nil "[~{~A~^ ~}]" (mapcar #'rebol-string (r-block-values x))))
+    ((r-function-p x) "<function>")
+    ((r-native-p x) "<native>")
+    ((and (consp x) (eq (first x) :charset)) "<charset>")
+    (t (princ-to-string x))))
+
+(defun parse-rule (rule input pos env)
+  (cond
+    ((stringp rule)
+     (let ((l (length rule)))
+       (if (and (<= (+ pos l) (length input))
+		(string= rule input :start2 pos :end2 (+ pos l)))
+	   (values t (+ pos l))
+	   (values nil pos))))
+    ((integerp rule) (if (<= rule (- (length input) pos))
+			 (values t (+ pos rule))
+			 (values nil pos)))
+    ((r-word-p rule) (let ((x (env-get env (r-word-name rule))))
+		       (if (and (consp x) (eq (first x) :charset))
+			   (if (and (< pos (length input))
+				    (find (char input pos) (second x) :test #'char=))
+			       (values t (1+ pos)) (values nil pos))
+			   (parse-rule x input pos env))))
+    ((r-block-p rule) (parse-seq (r-block-values rule) input pos env))
+    (t (values nil pos))))
+
 (defun parse-seq (rules input position env)
   "Interpret RULES as a small Rebol PARSE dialect."
   (let ((p position) (i 0) (n (length rules)))
@@ -194,8 +268,11 @@
             (unless ok (return-from parse-seq (values nil position)))
             (setf p q) (incf i))))))
     (values t p)))
+
 (defun parse-input (input rules env) (multiple-value-bind (ok p) (parse-seq (r-block-values rules) input 0 env) (and ok (= p (length input)))))
+
 (defun make-global-env () (install-core (make-r-env nil)))
+
 (defun repl ()
   (let ((env (make-global-env)))
     (format t "~%Mini-Rebol -- Common Lisp~%Type quit to exit.~%~%")
@@ -208,5 +285,7 @@
        (handler-case
 	   (format t "=> ~A~%" (rebol-string (eval-values (tokenize line) env)))
 	 (error (e) (format t "ERROR: ~A~%" e)))))))
+
 (defun main () (repl))
+
 #+sbcl (when (member "--script" sb-ext:*posix-argv* :test #'string=) (main))
