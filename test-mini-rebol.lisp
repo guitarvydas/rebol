@@ -59,10 +59,22 @@
   (let ((r (rrun "square: func [x] [* x x] square 5")))
     (check (eql r 25) "expected 25, got ~S" r)))
 
+(deftest "func definition and call (infix operator syntax)"
+  (let ((r (rrun "square: func [x] [x * x] square 5")))
+    (check (eql r 25) "expected 25, got ~S" r)))
+
 (deftest "native arithmetic, prefix call at top level"
   (check (eql (rrun "+ 2 3") 5) "+ failed")
   (check (eql (rrun "- 5 2") 3) "- failed")
   (check (eql (rrun "* 3 4") 12) "* failed"))
+
+(deftest "native arithmetic, infix call at top level"
+  (check (eql (rrun "2 + 3") 5) "+ failed")
+  (check (eql (rrun "5 - 2") 3) "- failed")
+  (check (eql (rrun "3 * 4") 12) "* failed"))
+
+(deftest "infix operators chain strictly left-to-right (no precedence)"
+  (check (eql (rrun "1 + 2 * 3") 9) "expected (1+2)*3 = 9, got ~S" (rrun "1 + 2 * 3")))
 
 (deftest "comparison natives"
   (check (eq (rrun "= 3 3") t) "= failed")
@@ -72,6 +84,14 @@
 (deftest "paren forces evaluation of a nested call"
   (let ((r (rrun "print (+ 2 3)")))
     (check (eql r 5) "expected paren-wrapped call to evaluate to 5, got ~S" r)))
+
+(deftest "a bare (unparenthesized) call works as a call argument"
+  (let ((r (rrun "print + 2 3")))
+    (check (eql r 5) "expected the argument itself to be evaluated as a call, got ~S" r)))
+
+(deftest "an if condition may itself be an infix expression"
+  (let ((r (rrun "if 1 + 1 = 2 [\"yes\"]")))
+    (check (string= r "yes") "expected \"yes\", got ~S" r)))
 
 (deftest "if true executes body, returns its value"
   (check (eql (rrun "if true [1 2 3]") 3) "if-true failed"))
@@ -102,6 +122,14 @@
 (deftest "does anonymous function, invoked via paren-wrapped assignment"
   (let ((out (with-output-to-string (*standard-output*) (rrun "f: (does [print \"hi\"]) f"))))
     (check (string= out (format nil "~A~%" (rebol-string "hi"))) "unexpected output ~S" out)))
+
+(deftest "does anonymous function, assigned without parens"
+  (let ((out (with-output-to-string (*standard-output*) (rrun "f: does [print \"hi\"] f"))))
+    (check (string= out (format nil "~A~%" (rebol-string "hi"))) "unexpected output ~S" out)))
+
+(deftest "set-word RHS evaluates a bare (unparenthesized) function call"
+  (let ((r (rrun "digits: charset \"0123456789\" parse \"1234567890\" [10 digits]")))
+    (check (eq r t) "expected successful parse, got ~S" r)))
 
 (deftest "undefined word signals a Lisp error"
   (let ((errored (handler-case (progn (rrun "totally-undefined-word") nil) (error () t))))
@@ -135,25 +163,16 @@
   (check (eq (rrun "parse \"xxAB\" [thru \"AB\"]") t) "thru failed")
   (check (eq (rrun "parse \"ab\" [skip skip end]") t) "skip failed"))
 
+(deftest "parse: rules may be a named block (word), not just an inline block"
+  (let ((r (rrun "digits: charset \"0123456789\" phone: [\"(\" 3 digits \")\" 3 digits \"-\" 4 digits] parse \"(416)555-1234\" phone")))
+    (check (eq r t) "expected T, got ~S" r)))
+
 ;;; ---------------------------------------------------------------------
 ;;; Known gaps -- current limitations, deliberately not fixed yet.
 ;;; These never fail the suite; they just report whether the gap is
 ;;; still open, so we notice automatically if a future change closes it.
+;;; None known at present.
 ;;; ---------------------------------------------------------------------
-
-(defgap "infix operator syntax inside a function body, e.g. `[x * x]`"
-    "eval-args/eval-one only do word-lookup + paren-eval + self-eval; they never dispatch a bare word as a call. `* x x` (prefix) works; `x * x` (infix) errors with \"Not enough arguments\" because `*` is left with only one remaining token to consume."
-  (let ((r (rrun "square: func [x] [x * x] square 5")))
-    (check (eql r 25) "expected 25, got ~S" r)))
-
-(defgap "set-word RHS silently ignores a bare (unparenthesized) function call, e.g. `digits: charset \"0..9\"`"
-    "the SET-WORD branch of EVAL-VALUES special-cases only the word FUNC; any other RHS goes through EVAL-ONE, which does a plain word lookup instead of a call. `digits: charset \"0123456789\"` therefore binds DIGITS to the CHARSET native function object itself, not to a charset value -- and it does so without signalling any error."
-  (let ((r (rrun "digits: charset \"0123456789\" parse \"1234567890\" [10 digits]")))
-    (check (eq r t) "expected successful parse, got ~S" r)))
-
-(defgap "assigning `does [...]` to a word without parens, e.g. `f: does [...]`"
-    "same root cause as the charset gap above: the set-word branch only recognizes FUNC as a special form on the RHS, so `does` is instead looked up as a plain word via EVAL-ONE and signals \"Undefined word: does\". Wrapping in parens, `f: (does [...])`, works."
-  (rrun "f: does [print 1] f"))
 
 ;;; ---------------------------------------------------------------------
 ;;; Summary

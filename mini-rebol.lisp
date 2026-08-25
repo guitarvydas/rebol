@@ -4,7 +4,7 @@
 (defstruct r-set-word name)
 (defstruct r-block values)
 (defstruct r-function args body env)
-(defstruct (r-native (:constructor make-r-native (fn arity))) fn arity)
+(defstruct (r-native (:constructor make-r-native (fn arity &optional infix))) fn arity infix)
 (defstruct (r-env (:constructor make-r-env (parent))) parent (table (make-hash-table :test #'equal)))
 (defun env-find (e n) (cond ((null e) nil) ((nth-value 1 (gethash (string-downcase n) (r-env-table e))) e) (t (env-find (r-env-parent e) n))))
 (defun env-get (e n) (let ((w (env-find e n))) (if w (gethash (string-downcase n) (r-env-table w)) (error "Undefined word: ~A" n))))
@@ -34,25 +34,119 @@
                  (t (let ((start i)) (loop while (and (< i n) (not (delimiter-p (char source i)))) do (incf i)) (let* ((raw (subseq source start i)) (setp (and (> (length raw) 1) (char= (char raw (1- (length raw))) #\:))) (name (if setp (subseq raw 0 (1- (length raw))) raw)) (num (number-token raw))) (cond (setp (values (make-r-set-word :name name) i)) ((string-equal raw "true") (values t i)) ((or (string-equal raw "false") (string-equal raw "none")) (values nil i)) (num (values num i)) (t (values (make-r-word :name name) i))))))))))
     (car (multiple-value-list (read-seq 0 nil)))))
 (defun truthy-p (x) (not (null x)))
-(defun eval-one (x e) (cond ((r-word-p x) (env-get e (r-word-name x))) ((and (consp x) (eq (first x) :paren)) (eval-values (second x) e)) (t x)))
-(defun eval-args (v e start count) (let ((a '()) (i start)) (dotimes (k count) (when (>= i (length v)) (error "Not enough arguments")) (push (eval-one (nth i v) e) a) (incf i)) (values (nreverse a) i)))
 (defun call-function (f args) (cond ((r-native-p f) (apply (r-native-fn f) args)) ((r-function-p f) (let ((l (make-r-env (r-function-env f)))) (loop for n in (r-function-args f) for v in args do (env-set l n v)) (eval-values (r-block-values (r-function-body f)) l))) (t (error "Not callable"))))
+
+(defun infix-native-p (w e)
+  "T (returning the native itself) if word W currently names an infix (op!)
+   native in E. Unbound words are simply not infix, rather than an error."
+  (and (r-word-p w)
+       (let ((f (ignore-errors (env-get e (r-word-name w)))))
+         (and (r-native-p f) (r-native-infix f) f))))
+
+(defun eval-base (v e i)
+  "Evaluate a single base value at index I: a word (looked up, or called
+   with its arguments if it names a native/function), a paren-expression,
+   or a self-evaluating literal. Returns (values result new-index)."
+  (let ((x (nth i v)))
+    (cond
+     ((r-word-p x)
+      (let ((f (env-get e (r-word-name x))))
+        (cond ((r-native-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (r-native-arity f)) (values (call-function f args) j)))
+              ((r-function-p f) (multiple-value-bind (args j) (eval-arg-list v e (1+ i) (length (r-function-args f))) (values (call-function f args) j)))
+              (t (values f (1+ i))))))
+     ((and (consp x) (eq (first x) :paren)) (values (eval-values (second x) e) (1+ i)))
+     (t (values x (1+ i))))))
+
+(defun eval-value-chain (v e i)
+  "Evaluate one base value, then fold in any immediately following chain of
+   infix operators (Rebol has no operator precedence: it is strictly
+   left-to-right, e.g. `1 + 2 * 3` is (1+2)*3, not 1+(2*3))."
+  (multiple-value-bind (result i) (eval-base v e i)
+    (loop
+      (let ((f (and (< i (length v)) (infix-native-p (nth i v) e))))
+        (unless f (return))
+        (multiple-value-bind (right j) (eval-base v e (1+ i))
+          (setf result (call-function f (list result right)) i j))))
+    (values result i)))
+
+(defun eval-arg-list (v e start count)
+  "Gather COUNT argument values for a call, each a full EVAL-FORM (so an
+   argument may itself be a call, an infix expression, or a special form)."
+  (let ((args '()) (i start))
+    (dotimes (k count)
+      (when (>= i (length v)) (error "Not enough arguments"))
+      (multiple-value-bind (val j) (eval-form v e i)
+        (push val args) (setf i j)))
+    (values (nreverse args) i)))
+
+(defun eval-form (v e i)
+  "Evaluate one full Rebol form starting at index I of token vector V --
+   either a special form (SET-WORD, DOES, IF, EITHER, REPEAT, FOREACH,
+   PARSE) or an ordinary value/call/infix-chain. Returns (values result
+   new-index). This is the single evaluation primitive: it is used for the
+   top-level sequence, for function-call arguments, and for set-word
+   right-hand sides, so any of those positions can hold any of the above."
+  (let ((n (length v)) (x (nth i v)))
+    (cond
+     ((r-set-word-p x)
+      (when (= (1+ i) n) (error "Missing value"))
+      (let ((next (nth (1+ i) v)))
+        (if (and (r-word-p next) (string-equal (r-word-name next) "func"))
+            (progn (when (> (+ i 4) n) (error "FUNC needs [args] [body]"))
+                   (let ((a (nth (+ i 2) v)) (b (nth (+ i 3) v)))
+                     (unless (and (r-block-p a) (r-block-p b)) (error "FUNC needs [args] [body]"))
+                     (let ((fn (make-r-function :args (mapcar #'r-word-name (r-block-values a)) :body b :env e)))
+                       (env-set e (r-set-word-name x) fn)
+                       (values fn (+ i 4)))))
+            (multiple-value-bind (z j) (eval-form v e (1+ i))
+              (env-set e (r-set-word-name x) z)
+              (values z j)))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "does"))
+      (let ((b (nth (1+ i) v)))
+        (unless (r-block-p b) (error "DOES needs [body]"))
+        (values (make-r-function :args nil :body b :env e) (+ i 2))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "if"))
+      (multiple-value-bind (c j) (eval-form v e (1+ i))
+        (let ((b (nth j v)))
+          (unless (r-block-p b) (error "IF needs [body]"))
+          (values (if (truthy-p c) (eval-values (r-block-values b) e) nil) (1+ j)))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "either"))
+      (multiple-value-bind (c j) (eval-form v e (1+ i))
+        (let ((a (nth j v)) (b (nth (1+ j) v)))
+          (unless (and (r-block-p a) (r-block-p b)) (error "EITHER needs two blocks"))
+          (values (eval-values (r-block-values (if (truthy-p c) a b)) e) (+ j 2)))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "repeat"))
+      (let ((w (nth (1+ i) v)))
+        (unless (r-word-p w) (error "REPEAT needs word count [body]"))
+        (multiple-value-bind (count j) (eval-form v e (+ i 2))
+          (let ((b (nth j v)) (result nil))
+            (unless (and (integerp count) (r-block-p b)) (error "REPEAT needs word count [body]"))
+            (dotimes (k count) (env-set e (r-word-name w) (1+ k)) (setf result (eval-values (r-block-values b) e)))
+            (values result (1+ j))))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "foreach"))
+      (let ((w (nth (1+ i) v)))
+        (unless (r-word-p w) (error "FOREACH needs word block [body]"))
+        (multiple-value-bind (seq j) (eval-form v e (+ i 2))
+          (let ((b (nth j v)) (result nil))
+            (unless (and (r-block-p seq) (r-block-p b)) (error "FOREACH needs word block [body]"))
+            (dolist (z (r-block-values seq)) (env-set e (r-word-name w) z) (setf result (eval-values (r-block-values b) e)))
+            (values result (1+ j))))))
+     ((and (r-word-p x) (string-equal (r-word-name x) "parse"))
+      (multiple-value-bind (input j) (eval-form v e (1+ i))
+        (let ((rules (nth j v)))
+          (when (r-word-p rules) (setf rules (env-get e (r-word-name rules))))
+          (unless (and (stringp input) (r-block-p rules)) (error "PARSE needs string and [rules]"))
+          (values (parse-input input rules e) (1+ j)))))
+     (t (eval-value-chain v e i)))))
+
 (defun eval-values (v e)
+  "Evaluate a sequence of forms, returning the value of the last one."
   (let ((i 0) (result nil) (n (length v)))
-    (loop while (< i n) do (let ((x (nth i v)))
-      (cond
-       ((r-set-word-p x) (when (= (1+ i) n) (error "Missing value")) (let ((next (nth (1+ i) v))) (if (and (r-word-p next) (string-equal (r-word-name next) "func")) (progn (when (> (+ i 3) n) (error "FUNC needs [args] [body]")) (let ((a (nth (+ i 2) v)) (b (nth (+ i 3) v))) (unless (and (r-block-p a) (r-block-p b)) (error "FUNC needs [args] [body]")) (setf result (make-r-function :args (mapcar #'r-word-name (r-block-values a)) :body b :env e)) (env-set e (r-set-word-name x) result) (setf i (+ i 4)))) (let ((z (eval-one next e))) (env-set e (r-set-word-name x) z) (setf result z) (incf i 2)))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "does")) (let ((b (nth (1+ i) v))) (unless (r-block-p b) (error "DOES needs [body]")) (setf result (make-r-function :args nil :body b :env e) i (+ i 2))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "if")) (let ((c (eval-one (nth (1+ i) v) e)) (b (nth (+ i 2) v))) (unless (r-block-p b) (error "IF needs [body]")) (when (truthy-p c) (setf result (eval-values (r-block-values b) e))) (setf i (+ i 3))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "either")) (let ((c (eval-one (nth (1+ i) v) e)) (a (nth (+ i 2) v)) (b (nth (+ i 3) v))) (unless (and (r-block-p a) (r-block-p b)) (error "EITHER needs two blocks")) (setf result (eval-values (r-block-values (if (truthy-p c) a b)) e) i (+ i 4))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "repeat")) (let ((w (nth (1+ i) v)) (count (eval-one (nth (+ i 2) v) e)) (b (nth (+ i 3) v))) (unless (and (r-word-p w) (integerp count) (r-block-p b)) (error "REPEAT needs word count [body]")) (dotimes (k count) (env-set e (r-word-name w) (1+ k)) (setf result (eval-values (r-block-values b) e))) (setf i (+ i 4))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "foreach")) (let ((w (nth (1+ i) v)) (seq (eval-one (nth (+ i 2) v) e)) (b (nth (+ i 3) v))) (unless (and (r-word-p w) (r-block-p seq) (r-block-p b)) (error "FOREACH needs word block [body]")) (dolist (z (r-block-values seq)) (env-set e (r-word-name w) z) (setf result (eval-values (r-block-values b) e))) (setf i (+ i 4))))
-       ((and (r-word-p x) (string-equal (r-word-name x) "parse")) (let ((input (eval-one (nth (1+ i) v) e)) (rules (nth (+ i 2) v))) (unless (and (stringp input) (r-block-p rules)) (error "PARSE needs string and [rules]")) (setf result (parse-input input rules e) i (+ i 3))))
-       ((r-word-p x) (let ((f (env-get e (r-word-name x)))) (cond ((r-native-p f) (multiple-value-bind (a j) (eval-args v e (1+ i) (r-native-arity f)) (setf result (call-function f a) i j))) ((r-function-p f) (multiple-value-bind (a j) (eval-args v e (1+ i) (length (r-function-args f))) (setf result (call-function f a) i j))) (t (setf result f) (incf i)))))
-       ((and (consp x) (eq (first x) :paren)) (setf result (eval-values (second x) e)) (incf i))
-       (t (setf result x) (incf i))))) result))
-(defun install-native (e name arity f) (env-set e name (make-r-native f arity)))
-(defun install-core (e) (install-native e "print" 1 (lambda (x) (format t "~A~%" (rebol-string x)) x)) (install-native e "+" 2 #'+) (install-native e "-" 2 #'-) (install-native e "*" 2 #'* ) (install-native e "/" 2 #'/) (install-native e "=" 2 (lambda (a b) (if (equal a b) t nil))) (install-native e "<" 2 (lambda (a b) (if (< a b) t nil))) (install-native e ">" 2 (lambda (a b) (if (> a b) t nil))) (install-native e "charset" 1 (lambda (s) (list :charset s))) e)
+    (loop while (< i n) do
+      (multiple-value-bind (r j) (eval-form v e i) (setf result r i j)))
+    result))
+(defun install-native (e name arity f &optional infix) (env-set e name (make-r-native f arity infix)))
+(defun install-core (e) (install-native e "print" 1 (lambda (x) (format t "~A~%" (rebol-string x)) x)) (install-native e "+" 2 #'+ t) (install-native e "-" 2 #'- t) (install-native e "*" 2 #'* t) (install-native e "/" 2 #'/ t) (install-native e "=" 2 (lambda (a b) (if (equal a b) t nil)) t) (install-native e "<" 2 (lambda (a b) (if (< a b) t nil)) t) (install-native e ">" 2 (lambda (a b) (if (> a b) t nil)) t) (install-native e "charset" 1 (lambda (s) (list :charset s))) e)
 (defun rebol-string (x) (cond ((null x) "none") ((eq x t) "true") ((stringp x) (format nil "~S" x)) ((r-word-p x) (r-word-name x)) ((r-set-word-p x) (format nil "~A:" (r-set-word-name x))) ((r-block-p x) (format nil "[~{~A~^ ~}]" (mapcar #'rebol-string (r-block-values x)))) ((r-function-p x) "<function>") ((r-native-p x) "<native>") ((and (consp x) (eq (first x) :charset)) "<charset>") (t (princ-to-string x))))
 (defun parse-rule (rule input pos env) (cond ((stringp rule) (let ((l (length rule))) (if (and (<= (+ pos l) (length input)) (string= rule input :start2 pos :end2 (+ pos l))) (values t (+ pos l)) (values nil pos)))) ((integerp rule) (if (<= rule (- (length input) pos)) (values t (+ pos rule)) (values nil pos))) ((r-word-p rule) (let ((x (env-get env (r-word-name rule)))) (if (and (consp x) (eq (first x) :charset)) (if (and (< pos (length input)) (find (char input pos) (second x) :test #'char=)) (values t (1+ pos)) (values nil pos)) (parse-rule x input pos env)))) ((r-block-p rule) (parse-seq (r-block-values rule) input pos env)) (t (values nil pos))))
 (defun parse-seq (rules input position env)
@@ -102,6 +196,17 @@
     (values t p)))
 (defun parse-input (input rules env) (multiple-value-bind (ok p) (parse-seq (r-block-values rules) input 0 env) (and ok (= p (length input)))))
 (defun make-global-env () (install-core (make-r-env nil)))
-(defun repl () (let ((env (make-global-env))) (format t "~%Mini-Rebol -- Common Lisp~%Type quit to exit.~%~%") (loop (format t "MINI-REBOL> ") (finish-output) (let ((line (read-line *standard-input* nil nil))) (when (null line) (return)) (when (string-equal (string-trim '(#\Space #\Tab) line) "quit") (return)) (handler-case (format t "=> ~A~%" (rebol-string (eval-values (tokenize line) env))) (error (e) (format t "ERROR: ~A~%" e)))))))
+(defun repl ()
+  (let ((env (make-global-env)))
+    (format t "~%Mini-Rebol -- Common Lisp~%Type quit to exit.~%~%")
+    (loop
+     (format t "MINI-REBOL> ")
+     (finish-output)
+     (let ((line (read-line *standard-input* nil nil)))
+       (when (null line) (return))
+       (when (string-equal (string-trim '(#\Space #\Tab) line) "quit") (return))
+       (handler-case
+	   (format t "=> ~A~%" (rebol-string (eval-values (tokenize line) env)))
+	 (error (e) (format t "ERROR: ~A~%" e)))))))
 (defun main () (repl))
 #+sbcl (when (member "--script" sb-ext:*posix-argv* :test #'string=) (main))
