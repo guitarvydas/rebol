@@ -11,3 +11,4 @@ export T2TLIBD="${PBP}/t2td/lib"
 export CALLERPATH="${WD}"
 export TARGET="pellide"
 ${WD}/pbp/t2t pellide pellide
+rm -f temp.*
