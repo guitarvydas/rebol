@@ -9,7 +9,18 @@
 ;;; code -- they exist to document current, known limitations so we notice
 ;;; if/when they start passing).
 
-(load (merge-pathnames "mini-rebol.lisp" *load-pathname*))
+;(load (merge-pathnames "mini-rebol.lisp" *load-pathname*))
+
+(defun quit-lisp (code)
+  "Exit with CODE, portably across the handful of CL implementations this
+   file has actually been run under. Falls through to a no-op (returning to
+   the REPL/toplevel) on anything else, e.g. when run interactively."
+  #+sbcl (sb-ext:exit :code code)
+  #+lispworks (lispworks:quit :status code)
+  #+ccl (ccl:quit code)
+  #+clisp (ext:exit code)
+  #+allegro (excl:exit code :quiet t)
+  #-(or sbcl lispworks ccl clisp allegro) nil)
 
 (defparameter *pass-count* 0)
 (defparameter *fail-count* 0)
@@ -183,5 +194,7 @@
 (format t "===================================================~%")
 
 (if (zerop *fail-count*)
-    (progn (format t "All tests passed.~%") (sb-ext:exit :code 0))
-    (progn (format t "SOME TESTS FAILED.~%") (sb-ext:exit :code 1)))
+    (progn (format t "All tests passed.~%") #-lispworks (quit-lisp 0))
+    (progn (format t "SOME TESTS FAILED.~%") #-lispworks (quit-lisp 1)))
+
+

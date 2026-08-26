@@ -1,0 +1,19 @@
+%rewrite preduce {
+  main [_parse ws1 item ws2 pGrammar ws3] = ‛parse«ws1»«item»«ws2»«pGrammar»«ws3»’
+  item [x] = ‛«x»’
+  string [lq cs+ rq] = ‛«lq»«cs»«rq»’
+  id [letter idtail*] = ‛«letter»«idtail»’
+  idtail [alnum] = ‛«alnum»’
+  pGrammar [lb item+ rb] = ‛«lb»«item»«rb»’
+  grammarItem_space [s] =‛«s»’
+  grammarItem_string [s] =‛«s»’
+  grammarItem_copy [x] =‛«x»’
+  grammarItem_action [x] =‛«x»’
+  grammarItem_other [x] = ‛«x»’
+  TopLevelActionItem [lp A+ rp] = ‛’
+  CopyItem [_copy id int? id2] = ‛«int» «id2»’
+  ActionItem_recparen [lp a+ rp] =‛’
+  ActionItem_recbrack [lb a+ rb] =‛’
+  ActionItem_other [x] =‛’
+  int [digit+] = ‛«digit»’
+}

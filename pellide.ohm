@@ -1,0 +1,21 @@
+preduce {
+  main = "parse" spaces item spaces pGrammar spaces
+  item = string | id
+  string = "\"" (~"\"" any)+ "\""
+  id = letter idtail*
+  idtail = alnum
+  pGrammar = "[" grammarItem+ "]"
+  grammarItem =
+    | space -- space
+    | string -- string
+    | applySyntactic<CopyItem> -- copy
+    | applySyntactic<TopLevelActionItem> -- action
+    | ~"[" ~"]" ~"(" ~")" ~"copy" ~space ~string any -- other
+  TopLevelActionItem = "(" ActionItem+ ")"
+  CopyItem = "copy" id int? id
+  ActionItem = 
+    | "(" ActionItem+ ")" -- recparen
+    | "[" ActionItem+ "]" -- recbrack
+    | ~"]" ~"[" ~"(" ~")" ~"copy" any -- other
+  int = digit+
+}
