@@ -1,4 +1,4 @@
-preduce {
+pelide {
   main = "parse" spaces item spaces pGrammar spaces
   item = string | id
   string = "\"" (~"\"" any)+ "\""

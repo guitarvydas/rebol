@@ -1,4 +1,4 @@
-%rewrite preduce {
+%rewrite pelide {
   main [_parse ws1 item ws2 pGrammar ws3] = ‛parse«ws1»«item»«ws2»«pGrammar»«ws3»’
   item [x] = ‛«x»’
   string [lq cs+ rq] = ‛«lq»«cs»«rq»’
