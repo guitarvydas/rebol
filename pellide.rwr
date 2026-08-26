@@ -10,10 +10,10 @@
   grammarItem_copy [x] =‛«x»’
   grammarItem_action [x] =‛«x»’
   grammarItem_other [x] = ‛«x»’
-  TopLevelActionItem [lp A+ rp] = ‛’
-  CopyItem [_copy id int? id2] = ‛«int» «id2»’
-  ActionItem_recparen [lp a+ rp] =‛’
-  ActionItem_recbrack [lb a+ rb] =‛’
-  ActionItem_other [x] =‛’
+  topLevelActionItem [lp ws1 A+ ws2 rp] = ‛’
+  copyItem [_copy ws1 id ws2 int? ws3 id2] = ‛«int»«ws3»«id2»’
+  actionItem_recparen [lp ws1 a+ ws2 rp] =‛’
+  actionItem_recbrack [lb ws2 a+ ws3 rb] =‛’
+  actionItem_other [x] =‛’
   int [digit+] = ‛«digit»’
 }

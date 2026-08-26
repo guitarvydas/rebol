@@ -8,14 +8,14 @@ preduce {
   grammarItem =
     | space -- space
     | string -- string
-    | applySyntactic<CopyItem> -- copy
-    | applySyntactic<TopLevelActionItem> -- action
+    | copyItem -- copy
+    | topLevelActionItem -- action
     | ~"[" ~"]" ~"(" ~")" ~"copy" ~space ~string any -- other
-  TopLevelActionItem = "(" ActionItem+ ")"
-  CopyItem = "copy" id int? id
-  ActionItem = 
-    | "(" ActionItem+ ")" -- recparen
-    | "[" ActionItem+ "]" -- recbrack
+  topLevelActionItem = "(" spaces actionItem+ spaces ")"
+  copyItem = "copy" spaces id spaces int? spaces id
+  actionItem = 
+    | "(" spaces actionItem+ spaces ")" -- recparen
+    | "[" spaces actionItem+ spaces "]" -- recbrack
     | ~"]" ~"[" ~"(" ~")" ~"copy" any -- other
   int = digit+
 }
